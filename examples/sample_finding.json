@@ -1,0 +1,13 @@
+{
+  "id": 1,
+  "title": "Possible SQL injection",
+  "severity": "High",
+  "cwe": 89,
+  "test_type_name": "Semgrep JSON Report",
+  "file_path": "app/db.py",
+  "line": 42,
+  "description": "User input is concatenated into a SQL query.",
+  "sast_source_object": "query = f\"SELECT * FROM users WHERE id={user_id}\"",
+  "vuln_id_from_tool": "python.lang.security.audit.formatted-sql-query",
+  "tags": ["demo"]
+}

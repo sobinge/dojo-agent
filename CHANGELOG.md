@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+## [0.1.0] - 2026-12-08
+
+### Added
+
+- Four LLM-assisted triage tasks: vulnerability analysis, alert deduplication, false-positive detection, and risk attribution.
+- DefectDojo integration for reading findings, writing notes and tags, updating false-positive status, and merging duplicates.
+- JSON Schema validation with automatic retries and confidence-based write-back gating.
+- SQLite audit trail with model, prompt version, input hash, confidence, applied state, and human review labels.
+- Accuracy, false-positive miss rate, and automation metrics.
+- Human review workflow (`review`, `resolve`) and few-shot export for misclassified samples.
+- DeepSeek default configuration plus support for OpenAI-compatible endpoints (OpenAI, vLLM, Ollama).
+- 50 offline unit tests and GitHub Actions CI.
+
+### Fixed
+
+- Duplicate merge requests now use the trailing slash required by DefectDojo's `APPEND_SLASH` handling.
+- LLM control tokens such as `<|endoftext|>` are stripped before JSON parsing.
+- Pagination advances by the actual page size returned by the server.
+- LLM requests retry with exponential backoff on 429/5xx responses and honor `Retry-After`.
+- Human review labels are validated against the task type.
+- `.env` files use last-value-wins semantics, so appended keys are not shadowed by empty defaults.
+- Fresh environments receive the complete DeepSeek configuration when secrets are set up.
+- Secrets setup no longer passes the password on the command line.
+
+### Security
+
+- `.env` is gitignored and written with `600` permissions.
+- API credentials are never printed by the doctor command.
+- Scan content is truncated before being sent to the model; production deployments should add further redaction and prompt-injection defenses.

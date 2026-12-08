@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dojo-agent"
+version = "0.1.0"
+description = "LLM-assisted vulnerability triage agent for DefectDojo (ASOC)"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31",
+    "pydantic>=2.5",
+]
+
+[project.scripts]
+dojo-agent = "dojo_agent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
