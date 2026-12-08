@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.3.0] - 2026-12-08
+
+### Added
+
+- Detection metrics command: asset coverage, false-positive rate, duplicate rate, MTTR, tool category coverage and severity distribution.
+- HTML detection metrics dashboard (`metrics --html`) plus example dashboard and screenshots.
+- Dependency-Track SCA connector: FPF file import and `/api/v1/finding/project/{uuid}` API pull.
+- ZAP DAST connector: baseline scan, OpenAPI API scan, and XML report import via Docker.
+- Generic `import` command for any DefectDojo-supported scan report (including Burp REST API / GraphQL).
+- Example Dependency-Track, ZAP and Burp API reports.
+- 77 offline unit tests, including metrics and connector tests.
+- DefectDojo built-in metrics page screenshot and detection dashboard screenshot.
+
+### Changed
+
+- DefectDojo client supports products, tests, engagements, generic import and pagination reuse.
+- README documents SCA, DAST/API, detection metrics and tool coverage.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

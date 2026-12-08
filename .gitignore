@@ -9,3 +9,4 @@ audit.db
 .pytest_cache/
 .DS_Store
 generated_rules/
+generated_reports/

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>Dojo Agent — Detection Metrics</title>
+<style>
+  body { margin:0; background:#0d1117; color:#e6edf3; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; }
+  .wrap { max-width:1180px; margin:0 auto; padding:32px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:#8b949e; margin-bottom:24px; }
+  .cards { display:grid; grid-template-columns:repeat(4,1fr); gap:16px; }
+  .card { background:#161b22; border:1px solid #30363d; border-radius:10px; padding:18px; }
+  .label { color:#8b949e; font-size:13px; }
+  .value { font-size:30px; font-weight:700; color:#7ee787; margin-top:8px; }
+  .hint { color:#8b949e; font-size:12px; margin-top:6px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:16px; }
+  h2 { font-size:16px; margin:0 0 10px; }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:6px 0; border-bottom:1px solid #21262d; }
+  td:last-child { text-align:right; color:#7ee787; }
+  ul { margin:0; padding-left:18px; line-height:1.8; }
+</style></head><body><div class="wrap">
+<h1>Detection Metrics</h1>
+<div class="sub">DefectDojo findings aggregated by Dojo Agent</div>
+<div class="cards">
+  <div class="card"><div class="label">资产覆盖率</div><div class="value">100.0%</div><div class="hint">1 / 1 assets scanned</div></div>
+  <div class="card"><div class="label">误报率</div><div class="value">3.9%</div><div class="hint">2 / 51 findings</div></div>
+  <div class="card"><div class="label">MTTR</div><div class="value">37.09</div><div class="hint">days, sample=1</div></div>
+  <div class="card"><div class="label">工具类别覆盖</div><div class="value">100.0%</div><div class="hint">API、DAST、SAST、SCA</div></div>
+</div>
+<div class="grid">
+  <div class="card"><h2>Severity</h2><table><tr><td>Info</td><td>19</td></tr><tr><td>Low</td><td>23</td></tr><tr><td>Medium</td><td>9</td></tr></table></div>
+  <div class="card"><h2>Sources</h2><ul><li>Burp REST API</li><li>Dependency Track Finding Packaging Format (FPF) Export</li><li>Semgrep JSON Report</li><li>Trivy Scan</li><li>ZAP Scan</li></ul></div>
+</div>
+</div></body></html>

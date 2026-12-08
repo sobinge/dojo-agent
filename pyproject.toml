@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dojo-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "LLM-assisted vulnerability triage and rule generation agent for DefectDojo (ASOC)"
 requires-python = ">=3.10"
 dependencies = [

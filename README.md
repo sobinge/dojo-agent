@@ -36,6 +36,16 @@ DeepSeek 输出误报判定、置信度、理由和证据，并写回 DefectDojo
 
 ![Rule generation](docs/images/rule-generation.png)
 
+### 检测度量看板
+
+资产覆盖率、误报率、MTTR 和工具类别覆盖，一键生成 HTML 看板。
+
+![Detection metrics](docs/images/detection-metrics.png)
+
+DefectDojo 自带的 Metrics 页面也可用于趋势查看。
+
+![DefectDojo metrics](docs/images/defectdojo-metrics.png)
+
 ## 核心能力
 
 | 能力 | 命令 | 说明 |
@@ -46,6 +56,10 @@ DeepSeek 输出误报判定、置信度、理由和证据，并写回 DefectDojo
 | 风险归因 | `attribute` | 根因位置、根因类型、CWE、ATT&CK → Note + `ai-attribution` |
 | RAG 检索 | `rag` | BM25 检索本地安全知识库，自动注入研判 Prompt |
 | 规则生成 | `rulegen` | 生成 Semgrep 规则，YAML 静态校验 + 正反例 + 可选 Semgrep 验证 |
+| 检测度量 | `metrics` | 覆盖率、误报率、MTTR、工具类别覆盖，可生成 HTML 看板 |
+| SCA 接入 | `sca` | 拉取/导入 Dependency-Track FPF，写入 DefectDojo |
+| DAST / API | `dast` | 运行 ZAP baseline/API scan，或导入 ZAP XML 报告 |
+| 通用导入 | `import` | 导入任意 DefectDojo 支持的扫描报告（SAST/DAST/SCA/API） |
 
 工程能力：
 
@@ -57,12 +71,15 @@ DeepSeek 输出误报判定、置信度、理由和证据，并写回 DefectDojo
 - **效果评估**：统计研判准确率、误报漏判率和自动化率。
 - **反馈优化**：导出判错样本为 few-shot 示例，用于下一轮 Prompt/模型优化。
 - **多模型接入**：DeepSeek、OpenAI、vLLM、Ollama 等 OpenAI 兼容接口。
+- **工具接入**：SAST、SCA、DAST、API 安全结果统一进入 DefectDojo。
+- **检测度量**：覆盖率、误报率、MTTR、工具类别覆盖，支持 JSON 与 HTML 看板。
 
 ## 架构
 
 ```mermaid
 flowchart LR
-    DD[DefectDojo Findings] --> PB[Prompt Builder]
+    EXT[SAST / DAST / SCA / API scans] --> DD[DefectDojo]
+    DD --> PB[Prompt Builder]
     KB[Knowledge Base<br/>BM25 retrieval] --> PB
     PB --> LLM[LLM / DeepSeek]
     LLM --> V{JSON Schema<br/>置信度门禁}
@@ -76,6 +93,7 @@ flowchart LR
     LLM --> RG[Semgrep 规则生成]
     RG --> VAL{YAML 校验<br/>正反例 / Semgrep}
     VAL --> GR[generated_rules/]
+    DD --> MET[Detection Metrics<br/>coverage / FP rate / MTTR]
 ```
 
 数据流：
@@ -86,7 +104,9 @@ flowchart LR
 4. 强制返回 JSON，并用 Pydantic 校验结构与枚举。
 5. 置信度达标且指定 `--apply` 时写回 DefectDojo。
 6. 规则生成任务额外执行 YAML 静态校验和正反例验证，通过后写入 `generated_rules/`。
-7. 记录审计数据；人工复核后统计指标并导出优化样本。
+7. SCA/DAST/API 结果通过 `sca`、`dast` 或通用 `import` 进入 DefectDojo。
+8. 记录审计数据；人工复核后统计指标并导出优化样本。
+9. `metrics` 汇总覆盖率、误报率、MTTR 和工具类别覆盖，可生成 HTML 看板。
 
 ## 目录结构
 
@@ -116,11 +136,14 @@ dojo-agent/
 │   ├── metrics.py           # 准确率 / 误报漏判率
 │   ├── triage.py            # 四类研判与回写策略
 │   ├── rulegen.py           # Semgrep 规则生成与验证
+│   ├── detection_metrics.py # 覆盖率 / 误报率 / MTTR 看板
+│   ├── integrations/        # Dependency-Track / ZAP 连接器
 │   └── cli.py               # 命令行入口
-├── tests/                   # 66 个离线单元测试
+├── tests/                   # 77 个离线单元测试
 ├── scripts/setup_secrets.sh # 安全写入密钥
-├── examples/                # 示例 Finding、规则与演示脚本
+├── examples/                # 示例 Finding、规则与扫描报告
 ├── docs/images/             # README 截图
+├── docs/dashboard.html      # 检测度量看板示例
 ├── Makefile
 ├── pyproject.toml
 └── requirements.txt
@@ -178,6 +201,8 @@ bash scripts/setup_secrets.sh
 | `KNOWLEDGE_DIR` | `./knowledge` | 知识库目录 |
 | `RULE_OUTPUT_DIR` | `./generated_rules` | 生成规则输出目录 |
 | `SEMGREP_BIN` | `semgrep` | Semgrep 可执行文件路径 |
+| `DEPENDENCY_TRACK_URL` | 空 | Dependency-Track 地址（`sca --project-uuid`） |
+| `DEPENDENCY_TRACK_API_KEY` | 空 | Dependency-Track API Key |
 
 DeepSeek 示例：
 
@@ -227,6 +252,22 @@ PYTHONPATH=src python3 -m dojo_agent rag --query "CDN SRI supply chain" --top-k 
 # 生成并校验 Semgrep 规则
 PYTHONPATH=src python3 -m dojo_agent rulegen --finding-id 1
 PYTHONPATH=src python3 -m dojo_agent rulegen --finding-id 1 --no-write
+
+# SCA：Dependency-Track（文件或 API 拉取）
+PYTHONPATH=src python3 -m dojo_agent sca --file examples/dependency_track_sample.json --product-name DVWA
+PYTHONPATH=src python3 -m dojo_agent sca --project-uuid <uuid> --product-name DVWA
+
+# DAST / API：ZAP 扫描或导入报告
+PYTHONPATH=src python3 -m dojo_agent dast --target http://host.docker.internal:8080 --product-name DVWA
+PYTHONPATH=src python3 -m dojo_agent dast --report examples/zap_sample.xml --product-name DVWA
+PYTHONPATH=src python3 -m dojo_agent dast --mode api --spec http://host.docker.internal:8080/api/v2/openapi.json --product-name DVWA
+
+# 通用导入（例如 Burp REST API）
+PYTHONPATH=src python3 -m dojo_agent import --scan-type "Burp REST API" --file examples/burp_api_sample.json --product-name DVWA
+
+# 检测度量与 HTML 看板
+PYTHONPATH=src python3 -m dojo_agent metrics
+PYTHONPATH=src python3 -m dojo_agent metrics --html docs/dashboard.html
 
 # 待人工复核（默认只列低置信度）
 PYTHONPATH=src python3 -m dojo_agent review --task false_positive --limit 20
@@ -290,6 +331,87 @@ PYTHONPATH=src python3 -m dojo_agent export --task false_positive --output fewsh
 
 示例规则见 [examples/generated_rule.yaml](examples/generated_rule.yaml)。
 
+## 检测度量
+
+`metrics` 从 DefectDojo 拉取 Finding、Test、Engagement 和 Product，计算：
+
+- **资产覆盖率**：有 Test 的 Product / 全部 Product
+- **误报率**：`false_p` / 全部 Finding
+- **重复率**：`duplicate` / 全部 Finding
+- **MTTR**：已缓解、非误报、非重复 Finding 的平均修复天数
+- **工具类别覆盖**：SAST / DAST / SCA / API 四类测试类型覆盖情况
+- **严重性分布**：Critical / High / Medium / Low / Info 数量
+
+```bash
+PYTHONPATH=src python3 -m dojo_agent metrics
+PYTHONPATH=src python3 -m dojo_agent metrics --json
+PYTHONPATH=src python3 -m dojo_agent metrics --html docs/dashboard.html
+```
+
+示例看板：[docs/dashboard.html](docs/dashboard.html)。
+
+## SCA 接入（Dependency-Track）
+
+`sca` 支持两种模式：
+
+1. **文件导入**：读取 Dependency-Track Finding Packaging Format（FPF）JSON，转换为 DefectDojo 支持的
+   `Dependency Track Finding Packaging Format (FPF) Export` 格式并导入。
+2. **API 拉取**：通过 `/api/v1/finding/project/{uuid}` 拉取项目 Finding，再导入 DefectDojo。
+
+```bash
+# 文件导入
+PYTHONPATH=src python3 -m dojo_agent sca \
+  --file examples/dependency_track_sample.json \
+  --product-name DVWA --product-type-name Demo \
+  --engagement-name SecOps-SCA
+
+# API 拉取
+export DEPENDENCY_TRACK_URL=https://dependency-track.example.com
+export DEPENDENCY_TRACK_API_KEY=...
+PYTHONPATH=src python3 -m dojo_agent sca \
+  --project-uuid <project-uuid> \
+  --product-name DVWA --product-type-name Demo
+```
+
+## DAST 与 API 安全（ZAP）
+
+`dast` 支持：
+
+- **Baseline 扫描**：通过 Docker 运行 `zap-baseline.py`，生成 XML 报告并导入。
+- **API 扫描**：通过 Docker 运行 `zap-api-scan.py`，使用 OpenAPI 规范生成 API 扫描报告。
+- **报告导入**：直接导入已有的 ZAP XML 报告，不重新扫描。
+- **通用 API 报告**：通过 `import` 导入 Burp REST API、GraphQL 等 API 安全结果。
+
+```bash
+# Baseline
+PYTHONPATH=src python3 -m dojo_agent dast \
+  --target http://host.docker.internal:8080 \
+  --product-name DVWA --product-type-name Demo
+
+# API scan（OpenAPI）
+PYTHONPATH=src python3 -m dojo_agent dast --mode api \
+  --spec http://host.docker.internal:8080/api/v2/openapi.json \
+  --target http://host.docker.internal:8080 \
+  --product-name DVWA --product-type-name Demo
+
+# 导入已有报告
+PYTHONPATH=src python3 -m dojo_agent dast \
+  --report examples/zap_sample.xml \
+  --product-name DVWA --product-type-name Demo
+```
+
+> ZAP 运行器需要 Docker；未安装 Docker 时可直接使用 `--report` 导入已有 XML。
+> API 安全的深度认证/业务流测试仍需结合目标接口规范和测试账号补充。
+
+## 工具覆盖
+
+| 类别 | 示例工具 / 报告 | 接入方式 |
+|---|---|---|
+| SAST | Semgrep、SonarQube、Checkmarx、CodeQL、Fortify | `import` / DefectDojo 原生 parser |
+| SCA | Dependency-Track、Trivy、Snyk、Grype、Black Duck | `sca` / `import` |
+| DAST | ZAP、Burp、Acunetix、Nuclei | `dast` / `import` |
+| API 安全 | Burp REST API、GraphQL、ZAP API scan | `dast --mode api` / `import` |
+
 ## DefectDojo 集成点
 
 | 用途 | 接口 |
@@ -345,6 +467,11 @@ PYTHONPATH=src python3 -m dojo_agent export --task false_positive --output fewsh
 | `review --all` | 正常列出全部未复核记录 |
 | `stats` | 正常输出准确率 / 误报漏判率 |
 | `export` | 正常生成 few-shot 文件 |
+| `sca --file` | 导入 Dependency-Track 样例，新增 1 条 SCA Finding |
+| `dast --report` | 导入 ZAP 样例，新增 19 条 DAST Finding |
+| `import --scan-type "Burp REST API"` | 新增 5 条 API 安全 Finding |
+| `metrics` | 资产覆盖率 100%、误报率 3.9%、MTTR 37.09 天、工具类别覆盖 100% |
+| `metrics --html` | 生成 `docs/dashboard.html` 看板 |
 
 > 演示数据只人工复核了少量样本，指标仅用于验证统计链路，不代表模型整体效果。
 
@@ -357,6 +484,8 @@ PYTHONPATH=src python3 -m dojo_agent export --task false_positive --output fewsh
 - **分页安全**：按服务端实际返回条数推进 offset，避免服务端限制 page size 时跳页。
 - **限流与故障重试**：对 429/5xx 使用指数退避，并支持 `Retry-After`。
 - **去重约束**：合并失败会记录首条错误并继续处理其他分组，避免单点失败中断整批。
+- **工具接入**：SCA 通过 Dependency-Track FPF 转换后导入；DAST/API 通过 ZAP XML 或通用 `import` 接入。
+- **检测度量**：覆盖率、误报率、MTTR 和工具类别覆盖从 DefectDojo API 实时计算，可输出 JSON 或 HTML。
 - **不可信输入**：扫描结果按长度截断后再送入模型；生产环境应进一步脱敏并做 Prompt 注入防护。
 
 ## 已知限制
@@ -366,6 +495,10 @@ PYTHONPATH=src python3 -m dojo_agent export --task false_positive --output fewsh
 - 重复合并受 DefectDojo 约束（同产品、dedup 作用域等）。
 - 未安装 Semgrep 时，规则只做静态校验，不做正反例执行验证。
 - 生成的规则需要人工复核后再进入生产规则库，不自动部署。
+- Dependency-Track API 拉取需要可达实例和 API Key；仓库演示使用 FPF 样例文件。
+- ZAP 运行器需要 Docker；仓库演示使用样例报告导入，真实扫描效果取决于目标与认证配置。
+- 工具类别覆盖基于 Test Type 分类，不等同于完整的 API 安全架构评审或认证/业务流测试。
+- MTTR 演示包含一条历史扫描数据，样本量小，不代表长期趋势。
 - 推荐 `deepseek-chat`（支持 JSON mode）；`deepseek-reasoner` 未验证，不建议用于严格 JSON 回写。
 - 审计库为本地 SQLite，生产环境建议替换为 PostgreSQL 或审计平台。
 - 模型结论仅作为人工研判的辅助，不自动替代最终判断。
@@ -378,7 +511,7 @@ make test
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-当前 **66 个测试**覆盖：
+当前 **77 个测试**覆盖：
 
 - Prompt 渲染与版本稳定性
 - JSON 提取（纯 JSON、代码块、夹杂文本、控制符）
@@ -386,6 +519,9 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 - DefectDojo 分页
 - RAG 分词、BM25 排序、上下文格式化
 - Semgrep 规则 YAML 校验、生成服务、审计
+- Detection metrics 计算、看板渲染
+- Dependency-Track / ZAP 连接器与导入
+- 通用扫描报告导入与 CLI 参数
 - 去重分组一致性
 - 置信度门禁与写回调用
 - 审计、人工结论校验、准确率与误报漏判率
@@ -394,7 +530,11 @@ CI 会在 push / pull request 时运行同一套测试。
 
 ## Roadmap
 
+- [x] SCA 接入（Dependency-Track）
+- [x] DAST / API 接入（ZAP baseline / API scan）
+- [x] 检测度量看板（覆盖率 / 误报率 / MTTR / 工具覆盖）
 - [ ] Embedding / 向量库替换 BM25
+- [ ] API 深度扫描（认证、业务流、越权场景）
 - [ ] 批量研判与定时任务
 - [ ] 审计数据迁移到 PostgreSQL
 - [ ] SARIF 结果直接入库

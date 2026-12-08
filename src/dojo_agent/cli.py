@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import warnings
 from pathlib import Path
@@ -11,6 +12,18 @@ warnings.filterwarnings("ignore", message=".*doesn't match a supported version.*
 from .audit import AuditStore  # noqa: E402
 from .config import Config  # noqa: E402
 from .defectdojo import DefectDojoClient, DefectDojoError  # noqa: E402
+from .detection_metrics import compute_detection_metrics, render_dashboard  # noqa: E402
+from .integrations.dependency_track import (  # noqa: E402
+    DependencyTrackClient,
+    DependencyTrackError,
+    import_findings as import_dependency_track_findings,
+)
+from .integrations.zap import (  # noqa: E402
+    ZapError,
+    import_report as import_zap_report,
+    run_api_scan,
+    run_baseline,
+)
 from .llm import LLMError, OpenAICompatibleLLM, StubLLM, extract_json  # noqa: E402
 from .metrics import compute_metrics  # noqa: E402
 from .prompts import build_messages, finding_to_vars  # noqa: E402
@@ -95,6 +108,43 @@ def build_parser() -> argparse.ArgumentParser:
     export = sub.add_parser("export", parents=[common], help="导出判错样本用于 few-shot 优化")
     export.add_argument("--task", default="false_positive", choices=["false_positive"])
     export.add_argument("--output", default="fewshot_false_positive.md")
+
+    importer = sub.add_parser("import", parents=[common], help="导入任意 DefectDojo 支持的扫描报告")
+    importer.add_argument("--scan-type", required=True)
+    importer.add_argument("--file", required=True)
+    importer.add_argument("--product-name", required=True)
+    importer.add_argument("--product-type-name", default="Demo")
+    importer.add_argument("--engagement-name", default="Imported")
+    importer.add_argument("--test-title")
+    importer.add_argument("--scan-date", help="override scan date (YYYY-MM-DD)")
+
+    metrics = sub.add_parser("metrics", parents=[common], help="检测度量：覆盖率 / 误报率 / MTTR")
+    metrics.add_argument("--product", type=int, help="limit to one product id")
+    metrics.add_argument("--html", help="write an HTML dashboard to this path")
+
+    sca = sub.add_parser("sca", parents=[common], help="导入 Dependency-Track SCA 结果")
+    sca.add_argument("--file", help="Dependency-Track FPF JSON file")
+    sca.add_argument("--project-uuid", help="Dependency-Track project UUID (pull via API)")
+    sca.add_argument("--product-name", required=True)
+    sca.add_argument("--product-type-name", default="Demo")
+    sca.add_argument("--engagement-name", default="Dependency-Track")
+    sca.add_argument("--test-title", default="Dependency-Track SCA")
+    sca.add_argument("--scan-date", help="override scan date (YYYY-MM-DD)")
+
+    dast = sub.add_parser("dast", parents=[common], help="运行或导入 ZAP DAST/API 扫描结果")
+    dast.add_argument("--mode", choices=["baseline", "api"], default="baseline")
+    dast.add_argument("--target", help="target URL for baseline scan")
+    dast.add_argument("--spec", help="OpenAPI spec URL for API scan")
+    dast.add_argument("--report", help="import an existing ZAP XML report instead of scanning")
+    dast.add_argument("--output-dir", default="generated_reports")
+    dast.add_argument("--image", default="ghcr.io/zaproxy/zaproxy:stable")
+    dast.add_argument("--minutes", type=int, default=1)
+    dast.add_argument("--no-import", action="store_true")
+    dast.add_argument("--product-name", required=True)
+    dast.add_argument("--product-type-name", default="Demo")
+    dast.add_argument("--engagement-name", default="DAST")
+    dast.add_argument("--test-title", default="ZAP Scan")
+    dast.add_argument("--scan-date", help="override scan date (YYYY-MM-DD)")
 
     sub.add_parser("doctor", parents=[common], help="检查 DefectDojo 与 LLM 连通性")
 
@@ -349,6 +399,46 @@ def _print_metrics(summary: dict) -> None:
         print(line)
 
 
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value * 100:.1f}%"
+
+
+def _print_detection_metrics(metrics: dict) -> None:
+    assets = metrics["assets"]
+    findings = metrics["findings"]
+    mttr = metrics["mttr_days"]
+    tools = metrics["tools"]
+    print(
+        f"assets: total={assets['total']} scanned={assets['scanned']} "
+        f"coverage={_pct(assets['coverage'])}",
+    )
+    print(
+        f"findings: total={findings['total']} active={findings['active']} "
+        f"false_positive={findings['false_positive']} ({_pct(findings['false_positive_rate'])}) "
+        f"duplicate={findings['duplicate']} ({_pct(findings['duplicate_rate'])})",
+    )
+    print(
+        f"mttr: average={mttr['average']} days sample={mttr['sample']}",
+    )
+    print(
+        f"tools: categories={','.join(tools['categories']) or 'none'} "
+        f"coverage={_pct(tools['category_coverage'])}",
+    )
+    print(f"  test_types: {', '.join(tools['test_types']) or 'none'}")
+    print(f"severity: {metrics['severity']}")
+
+
+def _print_import_result(result: dict, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    statistics = result.get("statistics", {}).get("after", {})
+    print(
+        f"imported: product={result.get('product_id')} test={result.get('test_id')} "
+        f"findings={statistics.get('total')}",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     config = _config(args)
@@ -372,6 +462,118 @@ def main(argv: list[str] | None = None) -> int:
                         f"knowledge: documents={stats['documents']} chunks={stats['chunks']} "
                         f"terms={stats['terms']}",
                     )
+            return 0
+
+        if args.command == "import":
+            defectdojo = _build_dd(config)
+            path = Path(args.file)
+            result = defectdojo.import_scan(
+                args.scan_type,
+                path.name,
+                path.read_bytes(),
+                product_name=args.product_name,
+                product_type_name=args.product_type_name,
+                engagement_name=args.engagement_name,
+                test_title=args.test_title,
+                scan_date=args.scan_date,
+                auto_create_context="true",
+                deduplication_on_engagement="true",
+            )
+            _print_import_result(result, args.json)
+            return 0
+
+        if args.command == "metrics":
+            defectdojo = _build_dd(config)
+            params = {"product": args.product} if args.product else {}
+            findings = defectdojo.list_findings(**params)
+            products = (
+                [defectdojo.get_product(args.product)]
+                if args.product
+                else defectdojo.list_products()
+            )
+            metrics = compute_detection_metrics(
+                findings,
+                products,
+                defectdojo.list_tests(),
+                defectdojo.list_engagements(),
+            )
+            if args.html:
+                html_path = Path(args.html)
+                html_path.parent.mkdir(parents=True, exist_ok=True)
+                html_path.write_text(render_dashboard(metrics), encoding="utf-8")
+            if args.json:
+                print(json.dumps(metrics, ensure_ascii=False, indent=2))
+            else:
+                _print_detection_metrics(metrics)
+                if args.html:
+                    print(f"dashboard: {args.html}")
+            return 0
+
+        if args.command == "sca":
+            defectdojo = _build_dd(config)
+            if args.file:
+                payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
+                findings = payload.get("findings", payload) if isinstance(payload, dict) else payload
+            elif args.project_uuid:
+                base_url = os.getenv("DEPENDENCY_TRACK_URL", "")
+                api_key = os.getenv("DEPENDENCY_TRACK_API_KEY", "")
+                if not base_url or not api_key:
+                    raise DependencyTrackError(
+                        "DEPENDENCY_TRACK_URL and DEPENDENCY_TRACK_API_KEY are required",
+                    )
+                findings = DependencyTrackClient(base_url, api_key).get_project_findings(
+                    args.project_uuid,
+                )
+            else:
+                raise ValueError("either --file or --project-uuid is required")
+            result = import_dependency_track_findings(
+                defectdojo,
+                findings,
+                product_name=args.product_name,
+                product_type_name=args.product_type_name,
+                engagement_name=args.engagement_name,
+                test_title=args.test_title,
+                project_uuid=args.project_uuid,
+                scan_date=args.scan_date,
+            )
+            _print_import_result(result, args.json)
+            return 0
+
+        if args.command == "dast":
+            defectdojo = _build_dd(config)
+            if args.report:
+                report = Path(args.report)
+            elif args.mode == "baseline":
+                if not args.target:
+                    raise ValueError("--target is required for baseline scans")
+                report = run_baseline(
+                    args.target,
+                    args.output_dir,
+                    image=args.image,
+                    minutes=args.minutes,
+                )
+            else:
+                if not args.spec:
+                    raise ValueError("--spec is required for API scans")
+                report = run_api_scan(
+                    args.spec,
+                    args.output_dir,
+                    target_url=args.target,
+                    image=args.image,
+                )
+            if args.no_import:
+                print(f"report: {report}")
+                return 0
+            result = import_zap_report(
+                defectdojo,
+                report,
+                product_name=args.product_name,
+                product_type_name=args.product_type_name,
+                engagement_name=args.engagement_name,
+                test_title=args.test_title,
+                scan_date=args.scan_date,
+            )
+            _print_import_result(result, args.json)
             return 0
 
         if args.command == "rulegen":
@@ -436,7 +638,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
         finally:
             audit.close()
-    except (DefectDojoError, LLMError, ValueError, KeyError, FileNotFoundError) as exc:
+    except (
+        DefectDojoError,
+        DependencyTrackError,
+        ZapError,
+        LLMError,
+        ValueError,
+        KeyError,
+        FileNotFoundError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
