@@ -120,6 +120,10 @@ def make_config(tmpdir: Path, threshold: float = 0.6) -> Config:
         prompt_dir=DEFAULT_PROMPT_DIR,
         max_dedup_findings=100,
         request_timeout=1,
+        rag_enabled=False,
+        rag_top_k=3,
+        knowledge_dir=DEFAULT_PROMPT_DIR.parent / "knowledge",
+        rule_output_dir=Path(tmpdir) / "generated_rules",
     )
 
 

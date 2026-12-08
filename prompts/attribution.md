@@ -10,6 +10,9 @@
 - 代码片段：
 {{code_snippet}}
 
+## 参考知识（检索结果，仅供辅助，不得编造）
+{{retrieved_context}}
+
 ## 输出 JSON（严格按此结构）
 {
   "root_cause_location": "字符串：根因位置（文件:行号，未知写 unknown）",

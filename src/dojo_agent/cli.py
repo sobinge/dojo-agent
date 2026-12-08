@@ -14,6 +14,8 @@ from .defectdojo import DefectDojoClient, DefectDojoError  # noqa: E402
 from .llm import LLMError, OpenAICompatibleLLM, StubLLM, extract_json  # noqa: E402
 from .metrics import compute_metrics  # noqa: E402
 from .prompts import build_messages, finding_to_vars  # noqa: E402
+from .rag import KnowledgeBase, format_context  # noqa: E402
+from .rulegen import RuleGenService  # noqa: E402
 from .triage import Outcome, TriageService  # noqa: E402
 
 OPENAI_LIKE_PROVIDERS = {"openai", "openai-compatible", "vllm", "ollama", "deepseek"}
@@ -59,8 +61,18 @@ def build_parser() -> argparse.ArgumentParser:
     dedup.add_argument("--test-id", type=int, required=True)
     dedup.add_argument("--apply", action="store_true", help="merge groups above the confidence threshold")
 
+    rulegen = sub.add_parser("rulegen", parents=[common], help="根据 Finding 生成并校验 Semgrep 规则")
+    rulegen.add_argument("--finding-id", type=int, required=True)
+    rulegen.add_argument("--output-dir", help="directory for generated rules")
+    rulegen.add_argument("--no-write", action="store_true", help="validate without writing the rule file")
+
+    rag = sub.add_parser("rag", parents=[common], help="检索本地知识库（BM25）")
+    rag.add_argument("--query", help="retrieval query")
+    rag.add_argument("--top-k", type=int, default=3)
+    rag.add_argument("--stats", action="store_true", help="show knowledge base statistics")
+
     review = sub.add_parser("review", parents=[common], help="列出待人工复核的研判记录")
-    review.add_argument("--task", choices=["analysis", "false_positive", "dedup", "attribution"])
+    review.add_argument("--task", choices=["analysis", "false_positive", "dedup", "attribution", "rulegen"])
     review.add_argument("--limit", type=int, default=50)
     review.add_argument(
         "--all",
@@ -78,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     stats = sub.add_parser("stats", parents=[common], help="统计研判准确率与误报漏判率")
-    stats.add_argument("--task", choices=["analysis", "false_positive", "dedup", "attribution"])
+    stats.add_argument("--task", choices=["analysis", "false_positive", "dedup", "attribution", "rulegen"])
 
     export = sub.add_parser("export", parents=[common], help="导出判错样本用于 few-shot 优化")
     export.add_argument("--task", default="false_positive", choices=["false_positive"])
@@ -135,6 +147,11 @@ def _build_service(config: Config) -> tuple[TriageService, AuditStore]:
     return TriageService(config, _build_dd(config), _build_llm(config), audit), audit
 
 
+def _build_rulegen(config: Config) -> tuple[RuleGenService, AuditStore]:
+    audit = AuditStore(config.audit_db)
+    return RuleGenService(config, _build_dd(config), _build_llm(config), audit), audit
+
+
 def _doctor(config: Config, as_json: bool) -> int:
     report: dict[str, object] = {
         "config": {
@@ -146,9 +163,13 @@ def _doctor(config: Config, as_json: bool) -> int:
             "llm_api_key": "set" if config.llm_api_key else "missing",
             "json_mode": config.llm_json_mode,
             "threshold": config.confidence_threshold,
+            "rag_enabled": config.rag_enabled,
+            "rag_top_k": config.rag_top_k,
+            "knowledge_dir": str(config.knowledge_dir),
         },
         "defectdojo": {"status": "skip", "detail": ""},
         "llm": {"status": "skip", "detail": ""},
+        "rag": {"status": "skip", "detail": ""},
     }
     ok = True
 
@@ -166,6 +187,23 @@ def _doctor(config: Config, as_json: bool) -> int:
         except DefectDojoError as exc:
             ok = False
             report["defectdojo"] = {"status": "fail", "detail": str(exc)}
+
+    if config.rag_enabled:
+        kb = KnowledgeBase.load(config.knowledge_dir)
+        stats = kb.stats()
+        if stats["chunks"]:
+            report["rag"] = {
+                "status": "ok",
+                "detail": f"documents={stats['documents']} chunks={stats['chunks']}",
+            }
+        else:
+            report["rag"] = {
+                "status": "fail",
+                "detail": f"no markdown knowledge found in {config.knowledge_dir}",
+            }
+            ok = False
+    else:
+        report["rag"] = {"status": "skip", "detail": "RAG disabled"}
 
     if config.llm_provider == "stub":
         report["llm"] = {"status": "skip", "detail": "stub provider, no network call"}
@@ -200,8 +238,10 @@ def _doctor(config: Config, as_json: bool) -> int:
         )
         print(f"  base_url : {cfg['llm_base_url']}")
         print(f"  threshold: {cfg['threshold']}")
+        print(f"  rag      : enabled={cfg['rag_enabled']} top_k={cfg['rag_top_k']}")
         print(f"DefectDojo check: {dd['status']} - {dd['detail']}")
         print(f"LLM check       : {llm['status']} - {llm['detail']}")
+        print(f"RAG check       : {report['rag']['status']} - {report['rag']['detail']}")
     return 0 if ok else 1
 
 
@@ -267,6 +307,9 @@ def _print_outcome(outcome: Outcome, as_json: bool) -> None:
         f"applied={outcome.applied} needs_review={outcome.needs_review}",
     )
     print(f"  model={outcome.model} prompt={outcome.prompt_version}")
+    if outcome.retrieved:
+        print("  retrieved:")
+        print(json.dumps(outcome.retrieved, ensure_ascii=False, indent=2))
     print("  result:")
     print(json.dumps(outcome.result, ensure_ascii=False, indent=2))
 
@@ -313,6 +356,36 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "doctor":
             return _doctor(config, args.json)
+
+        if args.command == "rag":
+            kb = KnowledgeBase.load(config.knowledge_dir)
+            results = kb.search(args.query, args.top_k) if args.query else []
+            if args.json:
+                payload = {"stats": kb.stats(), "query": args.query, "results": [item.to_dict() for item in results]}
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                if args.query:
+                    print(format_context(results))
+                if args.stats or not args.query:
+                    stats = kb.stats()
+                    print(
+                        f"knowledge: documents={stats['documents']} chunks={stats['chunks']} "
+                        f"terms={stats['terms']}",
+                    )
+            return 0
+
+        if args.command == "rulegen":
+            service, audit = _build_rulegen(config)
+            try:
+                outcome = service.generate(
+                    args.finding_id,
+                    write=not args.no_write,
+                    output_dir=args.output_dir,
+                )
+            finally:
+                audit.close()
+            _print_outcome(outcome, args.json)
+            return 0
 
         if args.command in {"analyze", "fp", "attribute", "dedup"}:
             service, audit = _build_service(config)

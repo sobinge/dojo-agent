@@ -11,6 +11,7 @@ TASK_FILES = {
     "dedup": "dedup.md",
     "false_positive": "false_positive.md",
     "attribution": "attribution.md",
+    "rule_generation": "rule_generation.md",
 }
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
@@ -117,6 +118,7 @@ def build_messages(
         raise ValueError(f"unknown task: {task}")
     system = load_prompt("system.md", prompt_dir)
     template = load_prompt(TASK_FILES[task], prompt_dir)
+    variables = {"retrieved_context": "无", **variables}
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": render(template, variables)},

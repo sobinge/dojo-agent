@@ -21,6 +21,13 @@ from .prompts import (
     finding_to_vars,
     prompt_version,
 )
+from .rag import (
+    KnowledgeBase,
+    RetrievedChunk,
+    build_query,
+    format_context,
+    reference_summary,
+)
 
 
 @dataclass
@@ -35,6 +42,7 @@ class Outcome:
     model: str
     prompt_version: str
     result: dict[str, Any]
+    retrieved: list[dict[str, Any]]
     message: str
 
     def to_dict(self) -> dict[str, Any]:
@@ -57,7 +65,12 @@ def _bullet_list(items: list[str]) -> str:
     return "\n".join(f"- {item}" for item in items)
 
 
-def format_analysis_note(result: AnalysisResult, model: str, version: str) -> str:
+def format_analysis_note(
+    result: AnalysisResult,
+    model: str,
+    version: str,
+    references: str = "无",
+) -> str:
     return "\n".join(
         [
             f"[AI Triage][analysis][confidence={result.confidence:.2f}][model={model}][prompt={version}]",
@@ -70,13 +83,19 @@ def format_analysis_note(result: AnalysisResult, model: str, version: str) -> st
                 f"{result.severity_check.suggested.value}（{result.severity_check.reason}）"
             ),
             f"修复建议：{result.remediation}",
+            f"参考知识：{references}",
             "---",
             "AI 辅助结论，需人工复核；不构成最终判定。",
         ],
     )
 
 
-def format_false_positive_note(result: FalsePositiveResult, model: str, version: str) -> str:
+def format_false_positive_note(
+    result: FalsePositiveResult,
+    model: str,
+    version: str,
+    references: str = "无",
+) -> str:
     verdict = "误报" if result.is_false_positive else "非误报"
     return "\n".join(
         [
@@ -84,13 +103,19 @@ def format_false_positive_note(result: FalsePositiveResult, model: str, version:
             f"判定：{verdict}",
             f"理由：{result.reason}",
             f"证据：{result.evidence}",
+            f"参考知识：{references}",
             "---",
             "AI 辅助结论，需人工复核；不构成最终判定。",
         ],
     )
 
 
-def format_attribution_note(result: AttributionResult, model: str, version: str) -> str:
+def format_attribution_note(
+    result: AttributionResult,
+    model: str,
+    version: str,
+    references: str = "无",
+) -> str:
     cwes = ", ".join(result.cwe_mapping) if result.cwe_mapping else "unknown"
     return "\n".join(
         [
@@ -99,6 +124,7 @@ def format_attribution_note(result: AttributionResult, model: str, version: str)
             f"根因类型：{result.root_cause_type.value}",
             f"CWE：{cwes}",
             f"ATT&CK：{result.attack_technique}",
+            f"参考知识：{references}",
             "---",
             "AI 辅助结论，需人工复核；不构成最终判定。",
         ],
@@ -119,6 +145,11 @@ class TriageService:
         self.audit = audit
         self.version = prompt_version(config.prompt_dir)
         self.threshold = config.confidence_threshold
+        self.kb = (
+            KnowledgeBase.load(config.knowledge_dir)
+            if config.rag_enabled
+            else None
+        )
 
     def _record(
         self,
@@ -131,6 +162,7 @@ class TriageService:
         input_hash: str,
         finding_id: int | None = None,
         test_id: int | None = None,
+        retrieved: list[dict[str, Any]] | None = None,
     ) -> int:
         return self.audit.record(
             task=task,
@@ -144,11 +176,24 @@ class TriageService:
             threshold=self.threshold,
             applied=applied,
             needs_review=needs_review,
+            retrieved=retrieved,
         )
+
+    def _retrieve(self, finding: dict[str, Any]) -> tuple[list[RetrievedChunk], str]:
+        if self.kb is None:
+            return [], "无（未启用检索）"
+        results = self.kb.search(build_query(finding), self.config.rag_top_k)
+        return results, format_context(results)
 
     def analyze(self, finding_id: int, apply: bool = False) -> Outcome:
         finding = self.dd.get_finding(finding_id)
-        messages = build_messages("analysis", finding_to_vars(finding), self.config.prompt_dir)
+        retrieved, context = self._retrieve(finding)
+        references = reference_summary(retrieved)
+        messages = build_messages(
+            "analysis",
+            {**finding_to_vars(finding), "retrieved_context": context},
+            self.config.prompt_dir,
+        )
         result, _ = run_structured("analysis", messages, AnalysisResult, self.llm)
         assert isinstance(result, AnalysisResult)
 
@@ -157,11 +202,12 @@ class TriageService:
         if apply and not needs_review:
             self.dd.add_note(
                 finding_id,
-                format_analysis_note(result, self.llm.name, self.version),
+                format_analysis_note(result, self.llm.name, self.version, references),
             )
             self.dd.add_tags(finding_id, ["ai-triaged", "ai-analysis"])
             applied = True
 
+        retrieved_payload = [item.to_dict() for item in retrieved]
         audit_id = self._record(
             task="analysis",
             output=result.model_dump(),
@@ -170,6 +216,7 @@ class TriageService:
             needs_review=needs_review,
             input_hash=_input_hash("analysis", finding, self.version),
             finding_id=finding_id,
+            retrieved=retrieved_payload,
         )
         message = (
             f"已回写 Finding {finding_id} 的分析结论"
@@ -189,14 +236,17 @@ class TriageService:
             model=self.llm.name,
             prompt_version=self.version,
             result=result.model_dump(),
+            retrieved=retrieved_payload,
             message=message,
         )
 
     def false_positive(self, finding_id: int, apply: bool = False) -> Outcome:
         finding = self.dd.get_finding(finding_id)
+        retrieved, context = self._retrieve(finding)
+        references = reference_summary(retrieved)
         messages = build_messages(
             "false_positive",
-            finding_to_vars(finding),
+            {**finding_to_vars(finding), "retrieved_context": context},
             self.config.prompt_dir,
         )
         result, _ = run_structured(
@@ -213,11 +263,12 @@ class TriageService:
             self.dd.patch_finding(finding_id, {"false_p": True, "active": False})
             self.dd.add_note(
                 finding_id,
-                format_false_positive_note(result, self.llm.name, self.version),
+                format_false_positive_note(result, self.llm.name, self.version, references),
             )
             self.dd.add_tags(finding_id, ["ai-triaged", "ai-false-positive"])
             applied = True
 
+        retrieved_payload = [item.to_dict() for item in retrieved]
         audit_id = self._record(
             task="false_positive",
             output=result.model_dump(),
@@ -226,6 +277,7 @@ class TriageService:
             needs_review=needs_review,
             input_hash=_input_hash("false_positive", finding, self.version),
             finding_id=finding_id,
+            retrieved=retrieved_payload,
         )
         if applied:
             message = f"已将 Finding {finding_id} 标记为误报"
@@ -246,14 +298,17 @@ class TriageService:
             model=self.llm.name,
             prompt_version=self.version,
             result=result.model_dump(),
+            retrieved=retrieved_payload,
             message=message,
         )
 
     def attribute(self, finding_id: int, apply: bool = False) -> Outcome:
         finding = self.dd.get_finding(finding_id)
+        retrieved, context = self._retrieve(finding)
+        references = reference_summary(retrieved)
         messages = build_messages(
             "attribution",
-            finding_to_vars(finding),
+            {**finding_to_vars(finding), "retrieved_context": context},
             self.config.prompt_dir,
         )
         result, _ = run_structured("attribution", messages, AttributionResult, self.llm)
@@ -264,11 +319,12 @@ class TriageService:
         if apply and not needs_review:
             self.dd.add_note(
                 finding_id,
-                format_attribution_note(result, self.llm.name, self.version),
+                format_attribution_note(result, self.llm.name, self.version, references),
             )
             self.dd.add_tags(finding_id, ["ai-triaged", "ai-attribution"])
             applied = True
 
+        retrieved_payload = [item.to_dict() for item in retrieved]
         audit_id = self._record(
             task="attribution",
             output=result.model_dump(),
@@ -277,6 +333,7 @@ class TriageService:
             needs_review=needs_review,
             input_hash=_input_hash("attribution", finding, self.version),
             finding_id=finding_id,
+            retrieved=retrieved_payload,
         )
         message = (
             f"已回写 Finding {finding_id} 的归因结论"
@@ -296,6 +353,7 @@ class TriageService:
             model=self.llm.name,
             prompt_version=self.version,
             result=result.model_dump(),
+            retrieved=retrieved_payload,
             message=message,
         )
 
@@ -338,6 +396,7 @@ class TriageService:
             needs_review=needs_review,
             input_hash=_input_hash("dedup", compact, self.version),
             test_id=test_id,
+            retrieved=[],
         )
         duplicate_total = sum(len(group.duplicate_ids) for group in result.groups)
         message = (
@@ -359,5 +418,6 @@ class TriageService:
             model=self.llm.name,
             prompt_version=self.version,
             result=result.model_dump(),
+            retrieved=[],
             message=message,
         )

@@ -57,6 +57,10 @@ class Config:
     prompt_dir: Path
     max_dedup_findings: int
     request_timeout: int
+    rag_enabled: bool
+    rag_top_k: int
+    knowledge_dir: Path
+    rule_output_dir: Path
 
     @classmethod
     def from_env(cls, env_file: str | Path | None = None) -> "Config":
@@ -88,6 +92,12 @@ class Config:
             prompt_dir=Path(os.getenv("PROMPT_DIR") or DEFAULT_PROMPT_DIR),
             max_dedup_findings=int(os.getenv("MAX_DEDUP_FINDINGS", "200")),
             request_timeout=int(os.getenv("DD_REQUEST_TIMEOUT", "30")),
+            rag_enabled=_env_bool("RAG_ENABLED", True),
+            rag_top_k=int(os.getenv("RAG_TOP_K", "3")),
+            knowledge_dir=Path(os.getenv("KNOWLEDGE_DIR") or (PROJECT_ROOT / "knowledge")),
+            rule_output_dir=Path(
+                os.getenv("RULE_OUTPUT_DIR") or (PROJECT_ROOT / "generated_rules"),
+            ),
         )
 
     def with_overrides(self, **overrides) -> "Config":

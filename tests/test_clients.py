@@ -159,6 +159,18 @@ class CliParserTests(unittest.TestCase):
         self.assertTrue(args.all)
         self.assertEqual(args.task, "false_positive")
 
+    def test_rag_parses(self):
+        args = build_parser().parse_args(["rag", "--query", "CDN SRI", "--top-k", "2"])
+        self.assertEqual(args.command, "rag")
+        self.assertEqual(args.query, "CDN SRI")
+        self.assertEqual(args.top_k, 2)
+
+    def test_rulegen_parses(self):
+        args = build_parser().parse_args(["rulegen", "--finding-id", "1", "--no-write"])
+        self.assertEqual(args.command, "rulegen")
+        self.assertEqual(args.finding_id, 1)
+        self.assertTrue(args.no_write)
+
     def test_export_parses(self):
         args = build_parser().parse_args(
             ["export", "--task", "false_positive", "--output", "fewshot.md"],

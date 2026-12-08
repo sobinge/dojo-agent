@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.2.0] - 2026-12-08
+
+### Added
+
+- Local BM25 knowledge base (`knowledge/`) with retrieval-augmented prompts for analysis, false-positive detection, attribution and rule generation.
+- `rag` command for knowledge base statistics and query inspection.
+- `rulegen` command that generates Semgrep rules from findings and retrieved knowledge.
+- Rule validation pipeline: YAML structure checks, required-field validation, and optional Semgrep positive/negative execution.
+- Generated rule example (`examples/generated_rule.yaml`) and rule-generation screenshot.
+- RAG reference display in DefectDojo notes and retrieved-context audit records.
+- Doctor reports knowledge base status.
+- 66 offline unit tests, including RAG and rule generation.
+
+### Changed
+
+- Prompt templates now include a `参考知识` section populated from retrieval.
+- Audit schema adds `retrieved_json` with automatic migration for existing databases.
+- CLI adds `rag` and `rulegen`, and extends review/stats task choices.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

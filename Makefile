@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: test doctor demo
+.PHONY: test doctor demo rag
 
 test:
 	PYTHONPATH=src $(PYTHON) -m unittest discover -s tests -v
@@ -10,3 +10,6 @@ doctor:
 
 demo:
 	bash examples/demo.sh
+
+rag:
+	PYTHONPATH=src $(PYTHON) -m dojo_agent rag --stats

@@ -27,6 +27,10 @@ def make_config(**overrides) -> Config:
         "prompt_dir": DEFAULT_PROMPT_DIR,
         "max_dedup_findings": 10,
         "request_timeout": 1,
+        "rag_enabled": True,
+        "rag_top_k": 3,
+        "knowledge_dir": DEFAULT_PROMPT_DIR.parent / "knowledge",
+        "rule_output_dir": Path(_TMP.name) / "generated_rules",
     }
     data.update(overrides)
     return Config(**data)

@@ -1,0 +1,19 @@
+rules:
+  - id: sast.supply-chain.cdn-script-reference
+    languages:
+      - generic
+    severity: WARNING
+    message: 检测到页面直接引用第三方 CDN 上的脚本资源。建议改为本地托管并锁定版本；若必须使用 CDN，请添加 integrity 与 crossorigin 属性并配置 CSP 限制来源。
+    patterns:
+      - pattern-regex: <script\b[^>]*\bsrc\s*=\s*["']https?://[^"']+["'][^>]*>
+      - pattern-not-regex: <script\b[^>]*\bintegrity\s*=\s*["'][^"']+["'][^>]*>
+    metadata:
+      category: security
+      cwe:
+        - "CWE-829: Inclusion of Functionality from Untrusted Control Sphere"
+        - "CWE-1104: Use of Unmaintained Third Party Components"
+      confidence: MEDIUM
+      impact: LOW
+      likelihood: LOW
+      references:
+        - https://owasp.org/www-project-top-ten/

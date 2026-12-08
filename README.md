@@ -1,8 +1,8 @@
 # Dojo Agent
 
-> 基于 DefectDojo（ASOC）的 AI 漏洞研判 Agent：对聚合后的漏洞告警执行漏洞分析、告警去重、误报识别与风险归因，并将结构化结论回写平台，形成「检测 → 研判 → 复核 → 反馈」闭环。
+> 基于 DefectDojo（ASOC）的 AI 漏洞研判 Agent：对聚合后的漏洞告警执行漏洞分析、告警去重、误报识别、风险归因和检测规则生成，并将结构化结论回写平台，形成「检测 → 研判 → 复核 → 反馈」闭环。
 
-Dojo Agent 通过 DefectDojo REST API 拉取 Finding，调用大模型完成四类研判，在置信度达标时自动回写 Note、标签、误报状态和重复关系；低置信度结论进入人工复核队列，并记录完整审计数据用于准确率统计和 Prompt 迭代。
+Dojo Agent 通过 DefectDojo REST API 拉取 Finding，结合本地安全知识库做 RAG 检索，调用大模型完成四类研判和规则生成。置信度达标的结论自动回写 Note、标签、误报状态和重复关系；低置信度结论进入人工复核队列，并记录完整审计数据用于准确率统计和 Prompt 迭代。
 
 ## 功能截图
 
@@ -24,20 +24,36 @@ DeepSeek 输出误报判定、置信度、理由和证据，并写回 DefectDojo
 
 ![Vulnerability analysis note](docs/images/finding-ai-analysis.png)
 
+### RAG 检索增强
+
+研判时自动检索本地知识库，并在 Note 中记录引用来源。
+
+![RAG references in note](docs/images/finding-ai-rag.png)
+
+### 检测规则生成
+
+根据 Finding 和历史知识生成 Semgrep 规则，并做 YAML 静态校验与正反例验证。
+
+![Rule generation](docs/images/rule-generation.png)
+
 ## 核心能力
 
-| 任务 | 命令 | 输出与回写 |
+| 能力 | 命令 | 说明 |
 |---|---|---|
-| 漏洞分析 | `analyze` | 根因、影响、利用条件、严重性核对、修复建议 → Finding Note + `ai-analysis` |
+| 漏洞分析 | `analyze` | 根因、影响、利用条件、严重性核对、修复建议 → Note + `ai-analysis` |
 | 告警去重 | `dedup` | 同一 Test 内的重复分组 → 自动合并高置信度分组 |
 | 误报识别 | `fp` | 误报判定、置信度、理由、证据 → `false_p` / `active` + Note + `ai-false-positive` |
-| 风险归因 | `attribute` | 根因位置、根因类型、CWE、ATT&CK → Finding Note + `ai-attribution` |
+| 风险归因 | `attribute` | 根因位置、根因类型、CWE、ATT&CK → Note + `ai-attribution` |
+| RAG 检索 | `rag` | BM25 检索本地安全知识库，自动注入研判 Prompt |
+| 规则生成 | `rulegen` | 生成 Semgrep 规则，YAML 静态校验 + 正反例 + 可选 Semgrep 验证 |
 
 工程能力：
 
 - **强制 JSON 输出**：Pydantic Schema 校验，失败自动重试（默认 2 次）。
 - **置信度门禁**：`confidence < CONFIDENCE_THRESHOLD` 只生成建议，不自动回写。
-- **过程审计**：记录模型、Prompt 版本、输入哈希、输出 JSON、置信度、人工结论和时间戳。
+- **RAG 增强**：检索本地知识库（误报模式、严重性指引、修复手册、供应链风险等）并注入 Prompt。
+- **规则生成闭环**：生成规则 → YAML 结构校验 → 正反例测试 → 可选 Semgrep 执行验证 → 落地文件。
+- **过程审计**：记录模型、Prompt 版本、输入哈希、检索结果、输出 JSON、置信度、人工结论和时间戳。
 - **效果评估**：统计研判准确率、误报漏判率和自动化率。
 - **反馈优化**：导出判错样本为 few-shot 示例，用于下一轮 Prompt/模型优化。
 - **多模型接入**：DeepSeek、OpenAI、vLLM、Ollama 等 OpenAI 兼容接口。
@@ -47,8 +63,9 @@ DeepSeek 输出误报判定、置信度、理由和证据，并写回 DefectDojo
 ```mermaid
 flowchart LR
     DD[DefectDojo Findings] --> PB[Prompt Builder]
+    KB[Knowledge Base<br/>BM25 retrieval] --> PB
     PB --> LLM[LLM / DeepSeek]
-    LLM --> V{JSON Schema 校验<br/>置信度门禁}
+    LLM --> V{JSON Schema<br/>置信度门禁}
     V -->|>= 阈值且 --apply| WB[写回 DefectDojo]
     V -->|< 阈值| RV[人工复核队列]
     WB --> AU[SQLite 审计]
@@ -56,39 +73,53 @@ flowchart LR
     AU --> MT[准确率 / 漏判率 / 自动化率]
     MT --> FS[few-shot 导出]
     FS --> PB
+    LLM --> RG[Semgrep 规则生成]
+    RG --> VAL{YAML 校验<br/>正反例 / Semgrep}
+    VAL --> GR[generated_rules/]
 ```
 
 数据流：
 
 1. 通过 `GET /api/v2/findings/` 拉取 Finding。
-2. 组装 System Prompt 与任务模板，注入标题、严重性、CWE、文件位置、代码片段等上下文。
-3. 调用 LLM，强制返回 JSON，并用 Pydantic 校验结构与枚举。
-4. 置信度达标且指定 `--apply` 时写回 DefectDojo。
-5. 记录审计数据；人工复核后统计指标并导出优化样本。
+2. 用 Finding 的标题、描述、CWE、文件位置和代码片段检索本地知识库（BM25）。
+3. 组装 System Prompt、任务模板和检索结果，调用 LLM。
+4. 强制返回 JSON，并用 Pydantic 校验结构与枚举。
+5. 置信度达标且指定 `--apply` 时写回 DefectDojo。
+6. 规则生成任务额外执行 YAML 静态校验和正反例验证，通过后写入 `generated_rules/`。
+7. 记录审计数据；人工复核后统计指标并导出优化样本。
 
 ## 目录结构
 
 ```text
 dojo-agent/
-├── prompts/                 # System Prompt + 四类任务模板
+├── prompts/                 # System Prompt + 五类任务模板
 │   ├── system.md
 │   ├── analysis.md
 │   ├── dedup.md
 │   ├── false_positive.md
-│   └── attribution.md
+│   ├── attribution.md
+│   └── rule_generation.md
+├── knowledge/               # RAG 本地知识库
+│   ├── false-positive-patterns.md
+│   ├── severity-guidance.md
+│   ├── remediation-playbooks.md
+│   ├── supply-chain-cdn.md
+│   └── triage-workflow.md
 ├── src/dojo_agent/
 │   ├── config.py            # 环境变量 / .env 配置
 │   ├── models.py            # Pydantic 输出 Schema 与一致性校验
 │   ├── prompts.py           # 模板渲染与 Prompt 版本
+│   ├── rag.py               # BM25 知识库与检索
 │   ├── llm.py               # LLM 客户端、JSON 重试、限流退避
 │   ├── defectdojo.py        # DefectDojo REST API 客户端
 │   ├── audit.py             # SQLite 审计与人工复核
 │   ├── metrics.py           # 准确率 / 误报漏判率
 │   ├── triage.py            # 四类研判与回写策略
+│   ├── rulegen.py           # Semgrep 规则生成与验证
 │   └── cli.py               # 命令行入口
-├── tests/                   # 50 个离线单元测试
+├── tests/                   # 66 个离线单元测试
 ├── scripts/setup_secrets.sh # 安全写入密钥
-├── examples/                # 示例 Finding 与演示脚本
+├── examples/                # 示例 Finding、规则与演示脚本
 ├── docs/images/             # README 截图
 ├── Makefile
 ├── pyproject.toml
@@ -102,6 +133,7 @@ dojo-agent/
 - Python 3.10+
 - 可访问的 DefectDojo 3.x 实例
 - DeepSeek API Key（或任意 OpenAI 兼容模型服务）
+- 可选：Semgrep（用于规则的正反例执行验证）
 
 ### 安装
 
@@ -141,6 +173,11 @@ bash scripts/setup_secrets.sh
 | `CONFIDENCE_THRESHOLD` | `0.6` | 自动回写阈值 |
 | `AUDIT_DB` | `./audit.db` | 审计数据库路径 |
 | `MAX_DEDUP_FINDINGS` | `200` | 单次去重最多拉取的 Finding 数 |
+| `RAG_ENABLED` | `true` | 是否启用知识库检索 |
+| `RAG_TOP_K` | `3` | 每次检索返回的知识块数 |
+| `KNOWLEDGE_DIR` | `./knowledge` | 知识库目录 |
+| `RULE_OUTPUT_DIR` | `./generated_rules` | 生成规则输出目录 |
+| `SEMGREP_BIN` | `semgrep` | Semgrep 可执行文件路径 |
 
 DeepSeek 示例：
 
@@ -165,6 +202,7 @@ PYTHONPATH=src python3 -m dojo_agent doctor
 ```text
 DefectDojo check: ok - reachable, sample_count=1
 LLM check       : ok - model=deepseek-chat
+RAG check       : ok - documents=5 chunks=5
 ```
 
 ## 使用
@@ -181,6 +219,14 @@ PYTHONPATH=src python3 -m dojo_agent dedup --test-id 1 --apply
 
 # 风险归因
 PYTHONPATH=src python3 -m dojo_agent attribute --finding-id 1 --apply
+
+# 知识库检索
+PYTHONPATH=src python3 -m dojo_agent rag --stats
+PYTHONPATH=src python3 -m dojo_agent rag --query "CDN SRI supply chain" --top-k 3
+
+# 生成并校验 Semgrep 规则
+PYTHONPATH=src python3 -m dojo_agent rulegen --finding-id 1
+PYTHONPATH=src python3 -m dojo_agent rulegen --finding-id 1 --no-write
 
 # 待人工复核（默认只列低置信度）
 PYTHONPATH=src python3 -m dojo_agent review --task false_positive --limit 20
@@ -214,21 +260,35 @@ PYTHONPATH=src python3 -m dojo_agent export --task false_positive --output fewsh
 | `fp` | 置信度不足 | 不写回，进入人工复核 |
 | `analyze` / `attribute` | `confidence >= threshold` 且 `--apply` | Finding Note + 标签 |
 | `dedup` | 分组 `confidence >= threshold` 且 `--apply` | `POST /findings/{dup}/original/{rep}/` |
+| `rulegen` | YAML 静态校验通过 | 写入 `RULE_OUTPUT_DIR/<rule_id>.yaml` |
 
-示例分析 Note：
+## RAG 检索增强
 
-```text
-[AI Triage][analysis][confidence=0.85][model=deepseek-chat][prompt=6d55fa36115e]
-根因：模板文件通过外部 CDN 直接引用第三方脚本，未做本地托管或完整性校验。
-影响：CDN 被劫持或投毒时，可能向访问者注入任意脚本。
-利用条件：
-- 需控制或劫持 CDN
-- 页面未启用 SRI
-严重性核对：Low -> Low（扫描器定级基本准确）
-修复建议：本地托管依赖、增加 SRI、升级依赖版本并配置 CSP。
----
-AI 辅助结论，需人工复核；不构成最终判定。
-```
+知识库位于 `knowledge/`，使用 BM25 做本地检索，不依赖外部向量服务：
+
+- `false-positive-patterns.md`：规则/技术栈不匹配、测试数据、不可达代码等误报模式
+- `severity-guidance.md`：CVSS、EPSS、暴露面、可达性、业务权重
+- `remediation-playbooks.md`：注入、XSS、SSRF、越权、凭据、供应链修复建议
+- `supply-chain-cdn.md`：CDN、SRI、CSP、依赖锁定
+- `triage-workflow.md`：去重、误报、风险分级、人工复核、闭环流程
+
+检索流程：
+
+1. 用 Finding 的标题、描述、CWE、规则 ID、文件路径和代码片段构造查询。
+2. BM25 返回 Top-K 知识块。
+3. 知识块注入任务 Prompt 的「参考知识」区域。
+4. 检索来源和分数写入审计表，并在 Note 的「参考知识」行中展示。
+
+## 规则生成与校验
+
+`rulegen` 根据 Finding 和 RAG 检索结果生成一条 Semgrep 规则：
+
+1. LLM 输出 `rule_id`、`language`、`severity`、完整 YAML、正例、反例和设计理由。
+2. **静态校验**：YAML 可解析、`rules` 恰好一条、必需字段完整、ID/语言/严重性合法、包含匹配逻辑。
+3. **正反例验证**：安装了 Semgrep 时，自动运行规则，确认正例命中、反例不命中；未安装时标记为 `semgrep_ok=null`。
+4. 校验通过后写入 `generated_rules/<rule_id>.yaml`，并记录审计。
+
+示例规则见 [examples/generated_rule.yaml](examples/generated_rule.yaml)。
 
 ## DefectDojo 集成点
 
@@ -249,10 +309,11 @@ AI 辅助结论，需人工复核；不构成最终判定。
 
 | 字段 | 说明 |
 |---|---|
-| `task` | `analysis` / `false_positive` / `dedup` / `attribution` |
+| `task` | `analysis` / `false_positive` / `dedup` / `attribution` / `rulegen` |
 | `finding_id` / `test_id` | 关联对象 |
 | `model` / `prompt_version` | 模型与 Prompt 版本 |
 | `input_hash` | 输入快照哈希，可复算 |
+| `retrieved_json` | RAG 检索结果（来源、标题、分数） |
 | `output_json` | 模型结构化输出 |
 | `confidence` / `threshold` | 置信度与门禁阈值 |
 | `applied` / `needs_review` | 是否回写 / 是否待复核 |
@@ -273,12 +334,14 @@ AI 辅助结论，需人工复核；不构成最终判定。
 
 | 任务 | 结果 |
 |---|---|
-| `doctor` | DefectDojo ok；DeepSeek ok |
-| `analyze --finding-id 1 --apply` | confidence 0.85，写入 Note + `ai-analysis` |
+| `doctor` | DefectDojo ok；DeepSeek ok；RAG 5 个文档 |
+| `analyze --finding-id 1 --apply` | confidence 0.82，写入 Note + `ai-analysis`，Note 含 RAG 引用 |
 | `fp --finding-id 1 --apply` | 判定误报，confidence 0.85，`false_p=true`、`active=false` |
 | `fp --finding-id 4` | confidence 0.55，低于阈值，进入待复核 |
 | `dedup --test-id 1 --apply` | confidence 0.85，Finding 2/3 合并到 1 |
 | `attribute --finding-id 1 --apply --threshold 0.5` | CWE-829 / CWE-1104、T1195，写入 Note + `ai-attribution` |
+| `rag --query "CDN SRI supply chain"` | Top-1 命中 `supply-chain-cdn.md` |
+| `rulegen --finding-id 1` | 生成 `sast.supply-chain.cdn-script-reference`，静态校验通过 |
 | `review --all` | 正常列出全部未复核记录 |
 | `stats` | 正常输出准确率 / 误报漏判率 |
 | `export` | 正常生成 few-shot 文件 |
@@ -289,6 +352,8 @@ AI 辅助结论，需人工复核；不构成最终判定。
 
 - **JSON 质量控制**：System Prompt 约束只输出 JSON，工程侧再次用 Pydantic 校验；失败时携带错误信息重试。
 - **控制符清洗**：部分模型会在 JSON 中输出 `<|endoftext|>` 等控制符，解析前统一清除。
+- **RAG**：本地 BM25 检索，零外部依赖；检索结果写入审计并在 Note 中标注来源。
+- **规则校验**：YAML 结构校验始终执行；Semgrep 可用时额外跑正反例，避免只生成不验证。
 - **分页安全**：按服务端实际返回条数推进 offset，避免服务端限制 page size 时跳页。
 - **限流与故障重试**：对 429/5xx 使用指数退避，并支持 `Retry-After`。
 - **去重约束**：合并失败会记录首条错误并继续处理其他分组，避免单点失败中断整批。
@@ -296,8 +361,11 @@ AI 辅助结论，需人工复核；不构成最终判定。
 
 ## 已知限制
 
+- RAG 使用 BM25 词法检索，不是向量语义检索；可替换为 embedding + 向量库。
 - 去重默认最多拉取 `MAX_DEDUP_FINDINGS=200` 条 Finding，超出需调大或分批处理。
 - 重复合并受 DefectDojo 约束（同产品、dedup 作用域等）。
+- 未安装 Semgrep 时，规则只做静态校验，不做正反例执行验证。
+- 生成的规则需要人工复核后再进入生产规则库，不自动部署。
 - 推荐 `deepseek-chat`（支持 JSON mode）；`deepseek-reasoner` 未验证，不建议用于严格 JSON 回写。
 - 审计库为本地 SQLite，生产环境建议替换为 PostgreSQL 或审计平台。
 - 模型结论仅作为人工研判的辅助，不自动替代最终判断。
@@ -310,12 +378,14 @@ make test
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-当前测试覆盖：
+当前 **66 个测试**覆盖：
 
 - Prompt 渲染与版本稳定性
 - JSON 提取（纯 JSON、代码块、夹杂文本、控制符）
 - Schema 校验失败重试、限流重试
 - DefectDojo 分页
+- RAG 分词、BM25 排序、上下文格式化
+- Semgrep 规则 YAML 校验、生成服务、审计
 - 去重分组一致性
 - 置信度门禁与写回调用
 - 审计、人工结论校验、准确率与误报漏判率
@@ -324,6 +394,7 @@ CI 会在 push / pull request 时运行同一套测试。
 
 ## Roadmap
 
+- [ ] Embedding / 向量库替换 BM25
 - [ ] 批量研判与定时任务
 - [ ] 审计数据迁移到 PostgreSQL
 - [ ] SARIF 结果直接入库

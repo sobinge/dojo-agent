@@ -101,6 +101,63 @@ class FalsePositiveResult(_Base):
     evidence: str
 
 
+RULE_LANGUAGES = {
+    "python",
+    "javascript",
+    "typescript",
+    "java",
+    "go",
+    "php",
+    "ruby",
+    "csharp",
+    "kotlin",
+    "scala",
+    "swift",
+    "rust",
+    "c",
+    "cpp",
+    "generic",
+}
+
+
+class RuleGenResult(_Base):
+    rule_id: str
+    language: str
+    message: str
+    severity: str
+    yaml: str
+    positive_example: str
+    negative_example: str
+    reasoning: str
+    confidence: float = Field(ge=0.0, le=1.0)
+
+    @field_validator("rule_id")
+    @classmethod
+    def _check_rule_id(cls, value):
+        text = str(value).strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,80}", text):
+            raise ValueError(
+                "rule_id must be 3-81 chars of lowercase letters, digits, dot, underscore or hyphen",
+            )
+        return text
+
+    @field_validator("language")
+    @classmethod
+    def _check_language(cls, value):
+        text = str(value).strip().lower()
+        if text not in RULE_LANGUAGES:
+            raise ValueError(f"unsupported language: {value!r}")
+        return text
+
+    @field_validator("severity")
+    @classmethod
+    def _check_severity(cls, value):
+        text = str(value).strip().upper()
+        if text not in {"ERROR", "WARNING", "INFO"}:
+            raise ValueError(f"unsupported severity: {value!r}")
+        return text
+
+
 class AttributionResult(_Base):
     root_cause_location: str = "unknown"
     root_cause_type: RootCauseType = RootCauseType.unknown

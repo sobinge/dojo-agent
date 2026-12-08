@@ -8,3 +8,4 @@ audit.db
 *.db
 .pytest_cache/
 .DS_Store
+generated_rules/

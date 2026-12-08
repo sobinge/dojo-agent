@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS triage_audit (
     applied INTEGER NOT NULL DEFAULT 0,
     needs_review INTEGER NOT NULL DEFAULT 0,
     human_label TEXT,
+    retrieved_json TEXT,
     created_at TEXT NOT NULL,
     resolved_at TEXT
 );
@@ -40,7 +41,16 @@ class AuditStore:
         self.connection = sqlite3.connect(self.path)
         self.connection.row_factory = sqlite3.Row
         self.connection.executescript(SCHEMA)
+        self._migrate()
         self.connection.commit()
+
+    def _migrate(self) -> None:
+        columns = {
+            row["name"]
+            for row in self.connection.execute("PRAGMA table_info(triage_audit)").fetchall()
+        }
+        if "retrieved_json" not in columns:
+            self.connection.execute("ALTER TABLE triage_audit ADD COLUMN retrieved_json TEXT")
 
     def close(self) -> None:
         self.connection.close()
@@ -59,13 +69,15 @@ class AuditStore:
         needs_review: bool,
         finding_id: int | None = None,
         test_id: int | None = None,
+        retrieved: list[dict[str, Any]] | None = None,
     ) -> int:
         cursor = self.connection.execute(
             """
             INSERT INTO triage_audit (
                 task, finding_id, test_id, model, prompt_version, input_hash,
-                output_json, confidence, threshold, applied, needs_review, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                output_json, confidence, threshold, applied, needs_review,
+                retrieved_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task,
@@ -79,6 +91,7 @@ class AuditStore:
                 float(threshold),
                 int(applied),
                 int(needs_review),
+                json.dumps(retrieved or [], ensure_ascii=False),
                 _now(),
             ),
         )
@@ -169,6 +182,7 @@ class AuditStore:
     def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)
         data["output"] = json.loads(data.pop("output_json"))
+        data["retrieved"] = json.loads(data.pop("retrieved_json") or "[]")
         data["applied"] = bool(data["applied"])
         data["needs_review"] = bool(data["needs_review"])
         return data

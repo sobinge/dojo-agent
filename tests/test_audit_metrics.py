@@ -15,7 +15,15 @@ class AuditMetricsTests(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
-    def _record(self, task, output, confidence, needs_review=False, applied=False):
+    def _record(
+        self,
+        task,
+        output,
+        confidence,
+        needs_review=False,
+        applied=False,
+        retrieved=None,
+    ):
         return self.store.record(
             task=task,
             finding_id=1,
@@ -28,6 +36,7 @@ class AuditMetricsTests(unittest.TestCase):
             threshold=0.6,
             applied=applied,
             needs_review=needs_review,
+            retrieved=retrieved,
         )
 
     def test_false_positive_metrics(self):
@@ -93,6 +102,16 @@ class AuditMetricsTests(unittest.TestCase):
         self._record("analysis", {"confidence": 0.9}, 0.9)
         self.assertEqual(self.store.pending(), [])
         self.assertEqual(len(self.store.unresolved()), 1)
+
+    def test_retrieved_context_round_trip(self):
+        self._record(
+            "analysis",
+            {"confidence": 0.9},
+            0.9,
+            retrieved=[{"source": "cdn.md", "title": "CDN", "score": 1.2}],
+        )
+        row = self.store.rows(task="analysis")[0]
+        self.assertEqual(row["retrieved"][0]["source"], "cdn.md")
 
     def test_unknown_audit_id(self):
         with self.assertRaises(KeyError):

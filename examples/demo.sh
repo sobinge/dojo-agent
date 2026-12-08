@@ -21,5 +21,8 @@ python3 -m dojo_agent dedup --test-id "$TEST_ID"
 echo "== 4) 待人工复核 =="
 python3 -m dojo_agent review --limit 10
 
-echo "== 5) 研判指标 =="
+echo "== 5) RAG 知识库 =="
+python3 -m dojo_agent rag --stats
+
+echo "== 6) 研判指标 =="
 python3 -m dojo_agent stats
